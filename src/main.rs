@@ -146,103 +146,268 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     loop {
-        prompt::render(&current_dir, last_status, &config);
         let mut input = String::new();
+        let mut base_input = String::new();
         let mut cursor_pos = 0;
-        enable_raw_mode()?;
-
         let mut history_index = history.len();
         let mut saved_input = String::new();
+        let mut show_completions_menu = false;
+        let mut completions_to_show = Vec::new();
+        let mut menu_index: Option<usize> = None;
+        let mut last_menu_lines = 0;
+
+        enable_raw_mode()?;
+
+        print!("\r");
+        prompt::render(&current_dir, last_status, &config);
+        stdout().flush()?;
 
         loop {
             if event::poll(std::time::Duration::from_millis(50))? {
                 if let Event::Key(key_event) = event::read()? {
                     match key_event.code {
                         KeyCode::Enter => {
+                            if last_menu_lines > 0 {
+                                for _ in 0..last_menu_lines {
+                                    let _ = execute!(stdout(), cursor::MoveDown(1), Clear(ClearType::CurrentLine));
+                                }
+                                let _ = execute!(stdout(), cursor::MoveUp(last_menu_lines));
+                            }
                             print!("\r\n");
                             stdout().flush()?;
                             break;
                         }
                         KeyCode::Char(c) => {
+                            if key_event.modifiers.contains(KeyModifiers::CONTROL) && c == 'f' {
+                                if cursor_pos == input.len() {
+                                    if let Some(suggestion) = history.suggest(&base_input) {
+                                        base_input = suggestion;
+                                        input = base_input.clone();
+                                        cursor_pos = base_input.len();
+                                        menu_index = None;
+                                        show_completions_menu = false;
+                                        completions_to_show.clear();
+                                    }
+                                }
+                                continue;
+                            }
+                            
                             if key_event.modifiers.contains(KeyModifiers::CONTROL) && c == 'c' {
                                 input.clear();
+                                if last_menu_lines > 0 {
+                                    for _ in 0..last_menu_lines {
+                                        let _ = execute!(stdout(), cursor::MoveDown(1), Clear(ClearType::CurrentLine));
+                                    }
+                                    let _ = execute!(stdout(), cursor::MoveUp(last_menu_lines));
+                                }
                                 print!("\r\n");
                                 stdout().flush()?;
                                 break;
                             }
-                            input.insert(cursor_pos, c);
+                            
+                            base_input.insert(cursor_pos, c);
                             cursor_pos += 1;
+                            menu_index = None;
+                            input = base_input.clone();
+                            
+                            if !base_input.trim().is_empty() {
+                                completions_to_show = completion::get_completions(&base_input, &current_dir);
+                                show_completions_menu = !completions_to_show.is_empty();
+                            } else {
+                                completions_to_show.clear();
+                                show_completions_menu = false;
+                            }
                         }
                         KeyCode::Backspace => {
                             if cursor_pos > 0 {
                                 cursor_pos -= 1;
-                                input.remove(cursor_pos);
+                                base_input.remove(cursor_pos);
+                                menu_index = None;
+                                input = base_input.clone();
+                                
+                                if !base_input.trim().is_empty() {
+                                    completions_to_show = completion::get_completions(&base_input, &current_dir);
+                                    show_completions_menu = !completions_to_show.is_empty();
+                                } else {
+                                    completions_to_show.clear();
+                                    show_completions_menu = false;
+                                }
                             }
                         }
                         KeyCode::Left => {
+                            show_completions_menu = false;
+                            completions_to_show.clear();
+                            menu_index = None;
                             if cursor_pos > 0 {
                                 cursor_pos -= 1;
                             }
                         }
                         KeyCode::Right => {
-                            if cursor_pos < input.len() {
+                            show_completions_menu = false;
+                            completions_to_show.clear();
+                            menu_index = None;
+                            if cursor_pos < base_input.len() {
                                 cursor_pos += 1;
-                            } else if let Some(suggestion) = history.suggest(&input) {
-                                input = suggestion;
-                                cursor_pos = input.len();
+                            } else if let Some(suggestion) = history.suggest(&base_input) {
+                                base_input = suggestion;
+                                input = base_input.clone();
+                                cursor_pos = base_input.len();
                             }
                         }
                         KeyCode::Up => {
+                            show_completions_menu = false;
+                            completions_to_show.clear();
+                            menu_index = None;
                             if history.len() > 0 && history_index > 0 {
                                 if history_index == history.len() {
-                                    saved_input = input.clone();
+                                    saved_input = base_input.clone();
                                 }
                                 history_index -= 1;
                                 if let Some(cmd) = history.get(history_index) {
-                                    input = cmd.clone();
-                                    cursor_pos = input.len();
+                                    base_input = cmd.clone();
+                                    input = base_input.clone();
+                                    cursor_pos = base_input.len();
                                 }
                             }
                         }
                         KeyCode::Down => {
+                            show_completions_menu = false;
+                            completions_to_show.clear();
+                            menu_index = None;
                             if history_index < history.len() {
                                 history_index += 1;
                                 if history_index == history.len() {
-                                    input = saved_input.clone();
+                                    base_input = saved_input.clone();
                                 } else if let Some(cmd) = history.get(history_index) {
-                                    input = cmd.clone();
+                                    base_input = cmd.clone();
                                 }
-                                cursor_pos = input.len();
+                                input = base_input.clone();
+                                cursor_pos = base_input.len();
                             }
                         }
                         KeyCode::Tab => {
-                            if let Some(completed) = completion::complete(&input, &current_dir) {
-                                input = completed;
-                                cursor_pos = input.len();
+                            if show_completions_menu && !completions_to_show.is_empty() {
+                                menu_index = match menu_index {
+                                    None => Some(0),
+                                    Some(idx) => {
+                                        if idx + 1 >= completions_to_show.len() {
+                                            None
+                                        } else {
+                                            Some(idx + 1)
+                                        }
+                                    }
+                                };
+                                
+                                if let Some(idx) = menu_index {
+                                    let selected = &completions_to_show[idx];
+                                    let words: Vec<&str> = base_input.split_whitespace().collect();
+                                    if base_input.ends_with(' ') || words.is_empty() {
+                                        let mut new_input = base_input.clone();
+                                        new_input.push_str(selected);
+                                        input = new_input;
+                                    } else if let Some(last_word) = words.last() {
+                                        if let Some(pos) = base_input.rfind(last_word) {
+                                            let mut new_input = base_input[..pos].to_string();
+                                            new_input.push_str(selected);
+                                            input = new_input;
+                                        }
+                                    }
+                                    cursor_pos = input.len();
+                                } else {
+                                    input = base_input.clone();
+                                    cursor_pos = base_input.len();
+                                }
                             }
                         }
                         _ => {}
                     }
 
+                    if last_menu_lines > 0 {
+                        for _ in 0..last_menu_lines {
+                            let _ = execute!(stdout(), cursor::MoveDown(1), Clear(ClearType::CurrentLine));
+                        }
+                        let _ = execute!(stdout(), cursor::MoveUp(last_menu_lines));
+                    }
+
                     print!("\r");
                     prompt::render(&current_dir, last_status, &config);
+                    execute!(stdout(), Clear(ClearType::UntilNewLine))?;
+
                     highlight::highlight(&input);
 
                     let mut total_len = input.len();
 
-                    if cursor_pos == input.len() {
-                        if let Some(suggestion) = history.suggest(&input) {
-                            highlight::render_suggestion(&suggestion[input.len()..]);
-                            total_len = suggestion.len();
+                    if menu_index.is_none() && cursor_pos == input.len() {
+                        if let Some(suggestion) = history.suggest(&base_input) {
+                            if suggestion.starts_with(&input) {
+                                if let Some(suffix) = suggestion.get(input.len()..) {
+                                    highlight::render_suggestion(suffix);
+                                    total_len = suggestion.len();
+                                }
+                            }
                         }
                     }
-
-                    execute!(stdout(), Clear(ClearType::UntilNewLine))?;
 
                     let move_left = total_len - cursor_pos;
                     if move_left > 0 {
                         execute!(stdout(), cursor::MoveLeft(move_left as u16))?;
                     }
+
+                    execute!(stdout(), cursor::SavePosition)?;
+
+                    let mut current_menu_lines = 0;
+                    if show_completions_menu && !completions_to_show.is_empty() {
+                        print!("\r\n\x1b[38;5;147m╭────────────────────────────────────────────────────────────────────────────╮\x1b[0m\r\n");
+                        current_menu_lines += 2;
+                        
+                        // Perbaikan total panjang baris judul agar sejajar sempurna (diubah dari {:<48} menjadi {:<49})
+                        let header_text = format!(" ✿  N Y X S H   T A B L E T{:<49}", "");
+                        print!("\x1b[38;5;147m│\x1b[0m\x1b[38;5;218m{}\x1b[0m\x1b[38;5;147m│\x1b[0m\r\n", header_text);
+                        current_menu_lines += 1;
+                        
+                        print!("\x1b[38;5;147m├────────────────────────────────────────────────────────────────────────────┤\x1b[0m\r\n");
+                        current_menu_lines += 1;
+                        
+                        let chunks = completions_to_show.chunks(4);
+                        for chunk in chunks {
+                            print!("\x1b[38;5;147m│\x1b[0m");
+                            for i in 0..4 {
+                                if i < chunk.len() {
+                                    let item = &chunk[i];
+                                    let global_idx = completions_to_show.iter().position(|x| x == item).unwrap();
+                                    let is_selected = menu_index == Some(global_idx);
+                                    
+                                    let mut display_item = String::new();
+                                    if item.chars().count() > 17 {
+                                        for c in item.chars().take(14) {
+                                            display_item.push(c);
+                                        }
+                                        display_item.push_str("...");
+                                    } else {
+                                        display_item = item.clone();
+                                    }
+                                    
+                                    let printed_text = format!(" {:<18}", display_item);
+                                    
+                                    if is_selected {
+                                        print!("\x1b[48;5;183m\x1b[38;5;16m{}\x1b[0m", printed_text);
+                                    } else {
+                                        print!("\x1b[38;5;252m{}\x1b[0m", printed_text);
+                                    }
+                                } else {
+                                    let blank_text = format!("{:<19}", "");
+                                    print!("{}", blank_text);
+                                }
+                            }
+                            print!("\x1b[38;5;147m│\x1b[0m\r\n");
+                            current_menu_lines += 1;
+                        }
+                        print!("\x1b[38;5;147m╰────────────────────────────────────────────────────────────────────────────╯\x1b[0m\r\n");
+                        current_menu_lines += 1;
+                    }
+                    last_menu_lines = current_menu_lines;
+
+                    execute!(stdout(), cursor::RestorePosition)?;
                     stdout().flush()?;
                 }
             }
