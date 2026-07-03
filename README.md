@@ -24,8 +24,8 @@ Before forcing this shell onto your machine, make sure you have the usual suspec
 
 1. Clone this repository because copy-pasting is a developer's birthright:
 ```bash
-   git clone [https://github.com/username/nyxsh.git](https://github.com/username/nyxsh.git)
-   cd nyxsh
+git clone [https://github.com/username/nyxsh.git](https://github.com/username/nyxsh.git)
+cd nyxsh
 ```
 2. Let the Makefile do the manual labor:
 ```bash
